@@ -21,6 +21,7 @@
 
 #include "esp_sntp.h"
 
+#include <display/ui/default/JazzTheme.h>
 #include <display/ui/default/eez/images.h>
 #include <display/ui/default/eez/ui.h>
 
@@ -80,8 +81,8 @@ static constexpr float SHOT_TEMP_RANGE = 10.0f; // profile temperature centred, 
 static constexpr uint32_t SHOT_ZOOM_ANIM_MS = 400;
 static constexpr int32_t SHOT_ZOOM_ANIM_STEPS = 1000;
 
-// Pressure teal and flow pink as in the web UI's profile chart, deepened where the profile card is light (dark themes).
-static constexpr uint32_t PROFILE_COLORS[3][2] = {{0x2a8f8f, 0xe05a5a}, {0x4bc0c0, 0xffc0c0}, {0x2a8f8f, 0xe05a5a}};
+// Botanical mint & retro orange profile curves, deepened on light linen mode.
+static constexpr uint32_t PROFILE_COLORS[3][2] = {{0x52b788, 0xf06529}, {0x2d7a59, 0xe0561e}, {0x52b788, 0xf06529}};
 static constexpr lv_coord_t PROFILE_LINE_WIDTH = 4;     // limit lines draw dashed and thinner
 static constexpr float PROFILE_CHART_STEP = 0.1f;       // s, matches the web UI profile chart
 static constexpr float PROFILE_CHART_MIN_RANGE = 10.0f; // bar / ml/s
@@ -232,7 +233,7 @@ void DefaultUI::init() {
     pluginManager->on("boiler:steamHeater:deactivate", triggerRender);
     pluginManager->on("controller:mode:change", [this](Event const &event) {
         mode = event.getInt("value");
-        if (mode >= MODE_STANDBY && mode <= MODE_GRIND)
+        if (mode >= MODE_STANDBY && mode <= MODE_WATER)
             changeScreen(screenForMode(mode));
     });
     pluginManager->on("settings:changed", [this](Event const &) {
@@ -409,6 +410,7 @@ void DefaultUI::loop() {
     }
 
     ui_tick();
+    JazzTheme::syncDynamicState();
     // EEZ owns visibility. Pulse only the selected Automagic icon while not ready.
     // Restore every other icon so a state change cannot leave it dimmed.
     static uint32_t lastDoseBlinkUpdate = 0;
@@ -500,8 +502,6 @@ ScreensEnum DefaultUI::screenForMode(int mode) {
     switch (mode) {
     case MODE_BREW:
         return SCREEN_ID_BREW_SCREEN;
-    case MODE_GRIND:
-        return SCREEN_ID_GRIND_SCREEN;
     case MODE_STEAM:
         return SCREEN_ID_STEAM_SCREEN;
     case MODE_WATER:
@@ -579,6 +579,7 @@ void DefaultUI::onVolumetricDelete() {
 
 void DefaultUI::setupPanel() {
     ui_init();
+    JazzTheme::init();
     gaugeSetpointsInside = controller->areGaugeSetpointsInside();
     applyGaugeSetpointStyle(gaugeSetpointsInside);
     setupState();
@@ -590,6 +591,7 @@ void DefaultUI::setupPanel() {
         currentScreen = targetScreen = SCREEN_ID_WELCOME_SCREEN;
     }
     ui_tick();
+    JazzTheme::syncDynamicState();
 
     lv_obj_t *startScreen = lv_scr_act();
     lv_obj_t *black = lv_obj_create(nullptr);
@@ -634,18 +636,14 @@ void DefaultUI::setupState() {
     effect_mgr.use_effect([this]() { return currentScreen == SCREEN_ID_MENU_SCREEN_NEW; },
                           [this]() {
                               int radius = 135;
-                              int count = 4;
-                              if (!grindAvailable)
-                                  count--;
-                              if (dualBoiler)
-                                  count--;
+                              int count = dualBoiler ? 2 : 3;
                               int step = 360 / count;
-                              int rotationOffset = count == 4 ? 45 : count == 2 ? 90 : 0;
+                              int rotationOffset = count == 2 ? 90 : 0;
                               positionMenuIcon(objects.btn_brew_1, step * 0 - rotationOffset, radius);
                               positionMenuIcon(objects.btn_steam_1, step * 1 - rotationOffset, radius);
                               positionMenuIcon(objects.btn_water_1, step * 2 - rotationOffset, radius);
-                              positionMenuIcon(objects.btn_grind_1, step * 3 - rotationOffset, radius);
-                              // positionMenuIcon(objects.btn_settings_1, step * (3 + iconOffset) - rotationOffset, radius);
+                              if (objects.btn_grind_1)
+                                  lv_obj_add_flag(objects.btn_grind_1, LV_OBJ_FLAG_HIDDEN);
                           },
                           &grindAvailable);
 }
@@ -776,8 +774,7 @@ void DefaultUI::updateState() {
     targetTemp = static_cast<int>(controller->getTargetTemp());
     pressureAvailable = controller->getSystemInfo().capabilities.pressure ? 1 : 0;
     wifiConnected = WiFi.status() == WL_CONNECTED;
-    grindAvailable = settings.isSmartGrindActive() ||
-                     (!controller->getSystemInfo().capabilities.dualBoiler && settings.getAltRelayFunction() == ALT_RELAY_GRIND);
+    grindAvailable = 0;
     dualBoiler = controller->getSystemInfo().capabilities.dualBoiler ? 1 : 0;
 
     uiFlags.brew_adjustments(brewScreenState == BrewScreenState::Settings);
@@ -1448,6 +1445,7 @@ void DefaultUI::applyTheme() {
         // Via EEZ so its selected index updates too; on-demand screens (new profile) read it when created.
         static const char *const THEME_NAMES[] = {"Dark", "Light", "AmoledDark"};
         eez_flow_set_theme(THEME_NAMES[currentThemeMode]);
+        JazzTheme::applyTheme(currentThemeMode);
         applyShotChartTheme();
         if (profileChart != nullptr) {
             for (int i = 0; i < 2; i++)

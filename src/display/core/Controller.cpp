@@ -96,18 +96,14 @@ void Controller::setup() {
     if (settings.isBoilerFillActive()) {
         pluginManager->registerPlugin(new BoilerFillPlugin());
     }
-    if (settings.isSmartGrindActive()) {
-        pluginManager->registerPlugin(new SmartGrindPlugin());
-    }
+    // SmartGrindPlugin disabled (grinder support removed)
 #ifndef GAGGIMATE_SIM // MQTT/HomeAssistant is device-only
     if (settings.isHomeAssistant()) {
         pluginManager->registerPlugin(new MQTTPlugin());
     }
 #endif
     pluginManager->registerPlugin(new WebUIPlugin());
-    if (settings.isMahlkonigActive()) {
-        pluginManager->registerPlugin(new MahlkonigPlugin());
-    }
+    // MahlkonigPlugin disabled (grinder support removed)
 #ifndef GAGGIMATE_SIM // WiFi watchdogs and BLE scales are device-only
     pluginManager->registerPlugin(new NetworkWatchdogPlugin());
     pluginManager->registerPlugin(new WifiStaWatchdogPlugin());
@@ -1345,23 +1341,7 @@ void Controller::clearLocked(std::vector<const char *> &events) {
 #endif
 }
 
-void Controller::activateGrind() {
-    pluginManager->trigger("controller:grind:start");
-    if (isGrindActive())
-        return;
-    clear();
-    const auto grindScaleSource = getGrindScaleSource();
-    if (settings.isVolumetricTarget() && grindScaleSource != VolumetricMeasurementSource::INACTIVE) {
-        {
-            std::lock_guard<std::recursive_mutex> guard(processMutex);
-            currentVolumetricSource = grindScaleSource;
-        }
-        startProcess(new GrindProcess(ProcessTarget::VOLUMETRIC, 0, settings.getTargetGrindVolume(), settings.getGrindDelay()));
-    } else {
-        startProcess(
-            new GrindProcess(ProcessTarget::TIME, settings.getTargetGrindDuration(), settings.getTargetGrindVolume(), 0.0));
-    }
-}
+void Controller::activateGrind() { return; }
 
 void Controller::deactivateGrind() {
     deactivate();
@@ -1396,6 +1376,8 @@ bool Controller::isBrewActive() const {
 int Controller::getMode() const { return mode; }
 
 void Controller::setMode(int newMode) {
+    if (newMode == MODE_GRIND)
+        return;
     if (systemInfo.capabilities.dualBoiler && (newMode == MODE_STEAM || newMode == MODE_WATER))
         newMode = MODE_BREW;
     if (newMode == MODE_STANDBY) {

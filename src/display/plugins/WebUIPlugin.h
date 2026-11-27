@@ -12,6 +12,9 @@
 #include <display/core/Plugin.h>
 #include <display/plugins/WebSocketHandler.h>
 #include <display/util/PsramAllocator.h>
+#ifndef GAGGIMATE_SIM
+#include <esp_ota_ops.h>
+#endif
 
 constexpr size_t UPDATE_CHECK_INTERVAL = 30 * 60 * 1000;
 constexpr size_t DNS_PERIOD = 50;
@@ -66,6 +69,12 @@ class WebUIPlugin : public Plugin {
     void handleProfileImage(AsyncWebServerRequest *request);
     void handleProfileImageBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total);
 
+    // Local Wi-Fi firmware OTA upload (/ota + /api/ota/upload)
+    void handleLocalOtaPage(AsyncWebServerRequest *request);
+    void handleLocalOtaComplete(AsyncWebServerRequest *request);
+    void handleLocalOtaBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total);
+    void abortLocalOta();
+
     GitHubOTA *ota = nullptr;
     AsyncWebServer server;
     WebSocketHandler wsHandler;
@@ -87,6 +96,24 @@ class WebUIPlugin : public Plugin {
     AsyncWebServerRequest *imageUploadRequest = nullptr;
     File imageUploadFile;
     String imageUploadError;
+
+    // Local Wi-Fi OTA state (body callback runs on AsyncTCP task; notifications marshal via flags to loop()).
+    AsyncWebServerRequest *localOtaRequest = nullptr;
+    String localOtaError;
+    size_t localOtaExpected = 0;
+    size_t localOtaWritten = 0;
+    unsigned long localOtaLastChunkMs = 0;
+    unsigned long localOtaRestartAt = 0;
+    volatile bool localOtaActive = false;
+    volatile bool localOtaNotifyStart = false;
+    volatile bool localOtaNotifyEnd = false;
+    volatile int localOtaNotifyProgress = -1;
+    int localOtaLastReportedPct = -1;
+#ifndef GAGGIMATE_SIM
+    esp_ota_handle_t localOtaHandle = 0;
+    const esp_partition_t *localOtaPartition = nullptr;
+    bool localOtaWdtRelaxed = false;
+#endif
 };
 
 #endif // WEBUIPLUGIN_H

@@ -47,11 +47,7 @@ void action_on_water_screen(lv_event_t *e) {
     controller.deactivate();
 };
 
-void action_on_grind_screen(lv_event_t *e) {
-    controller.getUI()->changeScreen(SCREEN_ID_GRIND_SCREEN);
-    controller.setMode(MODE_GRIND);
-    controller.deactivate();
-};
+void action_on_grind_screen(lv_event_t *e) { (void)e; };
 
 void action_on_brew_start(lv_event_t *e) { controller.activate(); }; // SHORT_CLICKED in EEZ: never fires after a long press
 
@@ -212,9 +208,9 @@ void action_on_steam_temp_raise(lv_event_t *e) {
     }
 };
 
-void action_on_grind_time_lower(lv_event_t *e) { controller.lowerGrindTarget(); };
+void action_on_grind_time_lower(lv_event_t *e) { (void)e; };
 
-void action_on_grind_time_raise(lv_event_t *e) { controller.raiseGrindTarget(); };
+void action_on_grind_time_raise(lv_event_t *e) { (void)e; };
 
 void action_on_timed_click(lv_event_t *e) {
 
@@ -225,10 +221,7 @@ void action_on_volumetric_click(lv_event_t *e) {
     controller.getUI()->markDirty();
 };
 
-void action_on_grind_toggle(lv_event_t *e) {
-    controller.isGrindActive() ? controller.deactivateGrind() : controller.activateGrind();
-    controller.getUI()->markDirty();
-};
+void action_on_grind_toggle(lv_event_t *e) { (void)e; };
 
 void action_on_simple_process_toggle(lv_event_t *e) {
     if (controller.getSystemInfo().capabilities.dualBoiler && controller.getUI()->getCurrentScreen() == SCREEN_ID_STEAM_SCREEN) {
@@ -299,7 +292,6 @@ void action_on_screen_load(lv_event_t *e) {
     applyClickArea(objects.btn_brew_1, 15);
     applyClickArea(objects.btn_steam_1, 15);
     applyClickArea(objects.btn_water_1, 15);
-    applyClickArea(objects.btn_grind_1, 15);
     applyClickArea(objects.btn_settings_1, 15);
     applyClickArea(objects.info_btn, 15);
     applyClickArea(objects.new_menu_dials__standby_icon, 20);

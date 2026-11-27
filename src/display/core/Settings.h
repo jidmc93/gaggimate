@@ -632,7 +632,7 @@ class Settings {
     Property<int> emptyTankDistance{registry, "sr_ed", 210};
     Property<int> fullTankDistance{registry, "sr_fd", 30};
 
-    Property<int> altRelayFunction{registry, "alt_relay", ALT_RELAY_GRIND}; // Default to grind
+    Property<int> altRelayFunction{registry, "alt_relay", ALT_RELAY_NONE}; // Grinder UI removed
     Property<std::vector<String>> buttonBehavior{registry, "btnb", {"brew", "steam", "water"}};
 
     // Pump settings

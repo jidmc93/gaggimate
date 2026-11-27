@@ -20,6 +20,11 @@
 #include <mbedtls/platform.h>
 #include <vector>
 #include <version.h>
+#ifndef GAGGIMATE_SIM
+#include <esp_ota_ops.h>
+#include <esp_task_wdt.h>
+#include <sdkconfig.h>
+#endif
 
 static WebUIPlugin *g_webUIPlugin = nullptr;
 
@@ -78,6 +83,31 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
 }
 
 void WebUIPlugin::loop() {
+#ifndef GAGGIMATE_SIM
+    if (localOtaNotifyStart) {
+        localOtaNotifyStart = false;
+        pluginManager->trigger("ota:update:start", "component", String("display"));
+        pluginManager->trigger("ota:update:phase", "phase", PHASE_DISPLAY_FW);
+        updateOTAProgress(PHASE_DISPLAY_FW, 0);
+    }
+    if (localOtaNotifyProgress >= 0) {
+        const int pct = localOtaNotifyProgress;
+        localOtaNotifyProgress = -1;
+        pluginManager->trigger("ota:update:progress", "progress", pct);
+        updateOTAProgress(PHASE_DISPLAY_FW, pct);
+    }
+    if (localOtaNotifyEnd) {
+        localOtaNotifyEnd = false;
+        pluginManager->trigger("ota:update:end");
+    }
+    if (localOtaActive && millis() - localOtaLastChunkMs > 30000) {
+        abortLocalOta();
+    }
+    if (localOtaRestartAt != 0 && millis() >= localOtaRestartAt) {
+        localOtaRestartAt = 0;
+        ESP.restart();
+    }
+#endif
     if (updating) {
         // Pass which component is being flashed: a controller update streams the
         // firmware over the controller link (BLE wants low latency), a display update
@@ -96,7 +126,7 @@ void WebUIPlugin::loop() {
     // must not have the control loop stalled for the duration of the handshake, nor compete
     // with it for memory. isActive() is the reliable "a process is running" signal. Subtraction
     // (not now > last + interval) keeps the interval check millis()-rollover-safe.
-    if (!controller->isActive() && (lastUpdateCheck == 0 || now - lastUpdateCheck > UPDATE_CHECK_INTERVAL)) {
+    if (!controller->isActive() && !localOtaActive && (lastUpdateCheck == 0 || now - lastUpdateCheck > UPDATE_CHECK_INTERVAL)) {
         ota->checkForUpdates();
         pluginManager->trigger("ota:update:status", "value", ota->isUpdateAvailable() || ota->isUpdateAvailable(true));
         lastUpdateCheck = now;
@@ -241,6 +271,12 @@ void WebUIPlugin::setupServer() {
         "/api/profiles/image", HTTP_ANY, [this](AsyncWebServerRequest *request) { handleProfileImage(request); }, nullptr,
         [this](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
             handleProfileImageBody(request, data, len, index, total);
+        });
+    server.on("/ota", HTTP_GET, [this](AsyncWebServerRequest *request) { handleLocalOtaPage(request); });
+    server.on(
+        "/api/ota/upload", HTTP_POST, [this](AsyncWebServerRequest *request) { handleLocalOtaComplete(request); }, nullptr,
+        [this](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
+            handleLocalOtaBody(request, data, len, index, total);
         });
     // The web UI is embedded in firmware flash and served from the memory-mapped blob (see serveWebAsset). It is no
     // longer in LittleFS, so OTA never touches the partition holding profiles/shots. The catch-all onNotFound handles
@@ -1177,4 +1213,230 @@ void WebUIPlugin::handleCoreDumpDownload(AsyncWebServerRequest *request) {
     response->addHeader("Cache-Control", "no-cache");
 
     request->send(response);
+}
+
+void WebUIPlugin::handleLocalOtaPage(AsyncWebServerRequest *request) {
+    String html;
+    html.reserve(2400);
+    html += F("<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+              "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+              "<title>GaggiMate Wi-Fi Flash</title>"
+              "<style>"
+              "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
+              "background:#0d1c16;color:#f4efe6;font-family:-apple-system,BlinkMacSystemFont,sans-serif;}"
+              ".card{width:min(420px,90vw);padding:28px;border-radius:18px;background:#152a21;"
+              "border:1px solid #2c4a3d;box-shadow:0 18px 40px rgba(0,0,0,.45);}"
+              "h1{margin:0 0 6px;font-size:20px;font-weight:600;}"
+              ".ver{color:#7fa394;font-size:13px;margin:0 0 20px;}"
+              "input[type=file]{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;"
+              "background:#0d1c16;color:#f4efe6;border:1px dashed #2c4a3d;margin-bottom:16px;}"
+              "button{width:100%;padding:12px 16px;border:0;border-radius:10px;background:#f06529;"
+              "color:#f4efe6;font-size:15px;font-weight:600;cursor:pointer;}"
+              "button:disabled{opacity:.5;cursor:not-allowed;}"
+              ".bar{height:8px;border-radius:4px;background:#0d1c16;overflow:hidden;margin:16px 0 8px;}"
+              ".fill{height:100%;width:0;background:#52b788;transition:width .15s ease;}"
+              ".status{font-size:13px;color:#7fa394;min-height:18px;word-break:break-word;}"
+              "</style></head><body><div class='card'>"
+              "<h1>Coffee Jazz Wi-Fi Flash</h1><p class='ver'>Running build: ");
+    html += BUILD_GIT_VERSION;
+    html += F("</p><input id='fw' type='file' accept='.bin,application/octet-stream'>"
+              "<button id='go'>Flash Display Firmware</button>"
+              "<div class='bar'><div class='fill' id='fill'></div></div>"
+              "<div class='status' id='st'>Select firmware.bin to upload over Wi-Fi.</div>"
+              "</div><script>"
+              "const fw=document.getElementById('fw'),go=document.getElementById('go'),"
+              "fill=document.getElementById('fill'),st=document.getElementById('st');"
+              "go.onclick=()=>{const f=fw.files[0];if(!f){st.textContent='Choose a .bin file first.';return;}"
+              "go.disabled=true;fill.style.width='0%';st.textContent='Uploading...';"
+              "const x=new XMLHttpRequest();x.open('POST','/api/ota/upload',true);"
+              "x.setRequestHeader('Content-Type','application/octet-stream');"
+              "x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(e.loaded*100/e.total);"
+              "fill.style.width=p+'%';st.textContent='Flashing '+p+'% ('+e.loaded+'/'+e.total+' B)';}};"
+              "x.onload=()=>{let m=x.responseText;try{const j=JSON.parse(m);"
+              "if(j.ok){fill.style.width='100%';st.textContent='Flashed '+j.bytes+' B -> '+j.partition+'. Rebooting...';return;}"
+              "m=j.error||m;}catch(_){}st.textContent='Error ('+x.status+'): '+m;go.disabled=false;};"
+              "x.onerror=()=>{st.textContent='Upload connection lost.';go.disabled=false;};"
+              "x.send(f);};"
+              "</script></body></html>");
+    AsyncResponseStream *response = request->beginResponseStream("text/html; charset=utf-8");
+    response->addHeader("Cache-Control", "no-store");
+    response->print(html);
+    request->send(response);
+}
+
+void WebUIPlugin::abortLocalOta() {
+#ifndef GAGGIMATE_SIM
+    if (localOtaHandle != 0) {
+        esp_ota_abort(localOtaHandle);
+        localOtaHandle = 0;
+    }
+    if (localOtaWdtRelaxed) {
+        esp_task_wdt_init(CONFIG_ESP_TASK_WDT_TIMEOUT_S, true);
+        localOtaWdtRelaxed = false;
+    }
+    localOtaPartition = nullptr;
+#endif
+    localOtaActive = false;
+    localOtaRequest = nullptr;
+    localOtaWritten = 0;
+    localOtaExpected = 0;
+    localOtaNotifyProgress = -1;
+    localOtaLastReportedPct = -1;
+    localOtaNotifyEnd = true;
+}
+
+void WebUIPlugin::handleLocalOtaBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
+#ifdef GAGGIMATE_SIM
+    (void)data;
+    (void)len;
+    (void)index;
+    (void)total;
+    localOtaRequest = request;
+    localOtaError = "OTA flashing disabled in desktop simulator";
+#else
+    if (index == 0) {
+        if (localOtaActive || localOtaHandle != 0) {
+            abortLocalOta();
+        }
+        localOtaRequest = request;
+        localOtaError = "";
+        localOtaExpected = total;
+        localOtaWritten = 0;
+        localOtaLastReportedPct = -1;
+        localOtaLastChunkMs = millis();
+
+        if (controller->isActive() || controller->isUpdating() || controller->isAutotuning()) {
+            localOtaError = "Stop active process before flashing";
+            return;
+        }
+        if (total == 0) {
+            localOtaError = "Empty firmware upload";
+            return;
+        }
+        if (len == 0 || data[0] != 0xE9) {
+            localOtaError = "Invalid ESP32 firmware image (bad magic byte)";
+            return;
+        }
+        localOtaPartition = esp_ota_get_next_update_partition(nullptr);
+        if (localOtaPartition == nullptr) {
+            localOtaError = "No OTA partition available";
+            return;
+        }
+        if (total > localOtaPartition->size) {
+            localOtaError = "Firmware exceeds OTA partition size";
+            localOtaPartition = nullptr;
+            return;
+        }
+        esp_task_wdt_init(60, true);
+        localOtaWdtRelaxed = true;
+        esp_err_t err = esp_ota_begin(localOtaPartition, OTA_WITH_SEQUENTIAL_WRITES, &localOtaHandle);
+        if (err != ESP_OK) {
+            localOtaError = String("esp_ota_begin failed: ") + esp_err_to_name(err);
+            localOtaHandle = 0;
+            localOtaPartition = nullptr;
+            esp_task_wdt_init(CONFIG_ESP_TASK_WDT_TIMEOUT_S, true);
+            localOtaWdtRelaxed = false;
+            return;
+        }
+        localOtaActive = true;
+        localOtaNotifyStart = true;
+    }
+
+    if (request != localOtaRequest || !localOtaError.isEmpty() || localOtaHandle == 0 || len == 0) {
+        return;
+    }
+
+    esp_err_t err = esp_ota_write(localOtaHandle, data, len);
+    if (err != ESP_OK) {
+        localOtaError = String("esp_ota_write failed: ") + esp_err_to_name(err);
+        abortLocalOta();
+        return;
+    }
+    localOtaWritten += len;
+    localOtaLastChunkMs = millis();
+    if (localOtaExpected > 0) {
+        const int pct = static_cast<int>((static_cast<uint64_t>(localOtaWritten) * 100) / localOtaExpected);
+        if (pct == 100 || localOtaLastReportedPct < 0 || pct - localOtaLastReportedPct >= 2) {
+            localOtaLastReportedPct = pct;
+            localOtaNotifyProgress = pct;
+        }
+    }
+#endif
+}
+
+void WebUIPlugin::handleLocalOtaComplete(AsyncWebServerRequest *request) {
+#ifdef GAGGIMATE_SIM
+    (void)request;
+    localOtaRequest = nullptr;
+    request->send(501, "application/json", "{\"ok\":false,\"error\":\"OTA flashing disabled in desktop simulator\"}");
+#else
+    if (request != localOtaRequest) {
+        request->send(409, "application/json", "{\"ok\":false,\"error\":\"Another OTA upload is in progress\"}");
+        return;
+    }
+    if (!localOtaError.isEmpty()) {
+        const String errMsg = localOtaError;
+        abortLocalOta();
+        request->send(400, "application/json", String("{\"ok\":false,\"error\":\"") + errMsg + "\"}");
+        return;
+    }
+    if (localOtaHandle == 0 || localOtaWritten == 0 || localOtaWritten != localOtaExpected) {
+        abortLocalOta();
+        request->send(400, "application/json", "{\"ok\":false,\"error\":\"Incomplete firmware upload\"}");
+        return;
+    }
+
+    esp_err_t err = esp_ota_end(localOtaHandle);
+    localOtaHandle = 0; // esp_ota_end frees the handle regardless of outcome
+    if (err != ESP_OK) {
+        if (localOtaWdtRelaxed) {
+            esp_task_wdt_init(CONFIG_ESP_TASK_WDT_TIMEOUT_S, true);
+            localOtaWdtRelaxed = false;
+        }
+        localOtaPartition = nullptr;
+        localOtaActive = false;
+        localOtaRequest = nullptr;
+        localOtaNotifyEnd = true;
+        request->send(500, "application/json",
+                      String("{\"ok\":false,\"error\":\"Image verification failed: ") + esp_err_to_name(err) + "\"}");
+        return;
+    }
+
+    err = esp_ota_set_boot_partition(localOtaPartition);
+    if (localOtaWdtRelaxed) {
+        esp_task_wdt_init(CONFIG_ESP_TASK_WDT_TIMEOUT_S, true);
+        localOtaWdtRelaxed = false;
+    }
+    if (err != ESP_OK) {
+        localOtaPartition = nullptr;
+        localOtaActive = false;
+        localOtaRequest = nullptr;
+        localOtaNotifyEnd = true;
+        request->send(500, "application/json",
+                      String("{\"ok\":false,\"error\":\"esp_ota_set_boot_partition failed: ") + esp_err_to_name(err) + "\"}");
+        return;
+    }
+
+    const size_t bytesWritten = localOtaWritten;
+    const char *partLabel = localOtaPartition ? localOtaPartition->label : "ota";
+    localOtaPartition = nullptr;
+    localOtaActive = false;
+    localOtaRequest = nullptr;
+    localOtaWritten = 0;
+    localOtaExpected = 0;
+    localOtaNotifyProgress = 100;
+    localOtaNotifyEnd = true;
+    localOtaRestartAt = millis() + 1000;
+
+    ESP_LOGI("WebUIPlugin", "Local Wi-Fi OTA flashed %u bytes to %s; rebooting...", static_cast<unsigned>(bytesWritten),
+             partLabel);
+    JsonDocument doc(&psramAllocator);
+    doc["ok"] = true;
+    doc["bytes"] = bytesWritten;
+    doc["partition"] = partLabel;
+    doc["restarting"] = true;
+    AsyncResponseStream *response = request->beginResponseStream("application/json");
+    serializeJson(doc, *response);
+    request->send(response);
+#endif
 }

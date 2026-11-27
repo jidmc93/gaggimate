@@ -19,10 +19,19 @@ int main(int argc, char **argv) {
     // Optional: `--screenshot <path> [delayMs]` renders for a bit, saves a BMP, exits.
     const char *shotPath = nullptr;
     unsigned long shotDelayMs = 4000;
+    const char *screenArg = nullptr;
+    int themeArg = -1;
+    float scaleArg = -1.0f;
     bool apMode = false; // `--ap`: no Wi-Fi credentials, so setupWifi() falls back to the access point
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--ap") == 0)
             apMode = true;
+        if (strcmp(argv[i], "--screen") == 0 && i + 1 < argc)
+            screenArg = argv[++i];
+        if (strcmp(argv[i], "--theme") == 0 && i + 1 < argc)
+            themeArg = atoi(argv[++i]);
+        if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc)
+            scaleArg = strtof(argv[++i], nullptr);
         if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
             shotPath = argv[++i];
             if (i + 1 < argc)
@@ -37,6 +46,12 @@ int main(int argc, char **argv) {
     // WiFi shim's begin() reports WL_CONNECTED. This makes the standby screen show
     // the clock and Wi-Fi icon (and avoids captive-portal AP mode). Seed only once.
     Settings &settings = controller.getSettings();
+    if (themeArg >= 0 && themeArg <= 2) {
+        settings.setThemeMode(themeArg);
+    }
+    if (screenArg != nullptr) {
+        settings.setSetupDone(true);
+    }
     if (apMode) {
         settings.setWifiSsid(""); // also drops credentials saved by an earlier run; the next normal run re-seeds
         settings.setWifiPassword("");
@@ -50,11 +65,46 @@ int main(int argc, char **argv) {
     SdlDriver *drv = SdlDriver::getInstance();
     DefaultUI *ui = controller.getUI();
     const unsigned long start = millis();
+    bool screenApplied = (screenArg == nullptr);
+    unsigned long screenAppliedAt = start;
     bool shotTaken = false;
 
     while (!drv->shouldQuit()) {
         controller.loop();      // connection lifecycle, comms pump, plugins
         controller.loopLogic(); // process + control logic (normally a FreeRTOS task)
+
+        if (!screenApplied && controller.isReady() && ui != nullptr && millis() - start >= 1200 &&
+            lv_disp_get_default()->scr_to_load == nullptr) {
+            screenApplied = true;
+            screenAppliedAt = millis();
+            ui->onWelcomeContinue();
+            if (themeArg >= 0 && themeArg <= 2) {
+                settings.setThemeMode(themeArg);
+                ui->applyTheme();
+            }
+            if (scaleArg >= 0.0f) {
+                g_simScaleTarget = scaleArg;
+                g_simScaleOffset = 0.0f;
+            }
+            if (strcmp(screenArg, "standby") == 0) {
+                controller.setMode(MODE_STANDBY);
+                ui->changeScreen(SCREEN_ID_STANDBY_SCREEN);
+            } else if (strcmp(screenArg, "brew") == 0) {
+                controller.setMode(MODE_BREW);
+                ui->changeScreen(SCREEN_ID_BREW_SCREEN);
+            } else if (strcmp(screenArg, "status") == 0) {
+                controller.setMode(MODE_BREW);
+                controller.activate(true);
+                ui->changeScreen(SCREEN_ID_STATUS_SCREEN);
+            } else if (strcmp(screenArg, "menu") == 0) {
+                ui->changeScreen(SCREEN_ID_MENU_SCREEN_NEW);
+            } else if (strcmp(screenArg, "water") == 0) {
+                controller.setMode(MODE_WATER);
+                ui->changeScreen(SCREEN_ID_WATER_SCREEN);
+            } else if (strcmp(screenArg, "profile") == 0) {
+                ui->onProfileSwitch();
+            }
+        }
 
         // Shot history sampling normally runs in its own FreeRTOS task (a no-op in
         // the sim), so drive record() here at its native cadence.
@@ -105,7 +155,7 @@ int main(int argc, char **argv) {
 
         drv->pumpAndRender();
 
-        if (shotPath && !shotTaken && millis() - start >= shotDelayMs) {
+        if (shotPath && !shotTaken && screenApplied && millis() - screenAppliedAt >= shotDelayMs) {
             drv->screenshot(shotPath);
             shotTaken = true;
             break;
