@@ -187,7 +187,7 @@ void DefaultUI::reloadProfiles() { profileLoaded = 0; }
 DefaultUI::DefaultUI(Controller *controller, Driver *driver, PluginManager *pluginManager)
     : controller(controller), panelDriver(driver), pluginManager(pluginManager) {
     setupPanel();
-    xTaskCreatePinnedToCore(loopTask, "DefaultUI::loop", configMINIMAL_STACK_SIZE * 6, this, 1, &taskHandle, 1);
+    xTaskCreatePinnedToCore(loopTask, "DefaultUI::loop", configMINIMAL_STACK_SIZE * 8, this, 1, &taskHandle, 1);
 }
 
 void DefaultUI::init() {
@@ -363,6 +363,7 @@ void DefaultUI::loop() {
         rerender = true;
     }
 
+    const bool didRerender = rerender;
     if (rerender) {
         rerender = false;
         lastRender = now;
@@ -410,9 +411,13 @@ void DefaultUI::loop() {
     }
 
     ui_tick();
-    {
+    static unsigned long lastJazzTelemetry = 0;
+    if (profileManager != nullptr && controller->isReady() &&
+        (didRerender || lastJazzTelemetry == 0 || now - lastJazzTelemetry >= 200UL)) {
+        lastJazzTelemetry = now;
         const ::Settings &settings = controller->getSettings();
-        JazzTheme::Telemetry t{};
+        static JazzTheme::Telemetry t;
+        t = JazzTheme::Telemetry{};
         t.currentTemp = controller->getCurrentTemp();
         t.targetTemp = controller->getTargetTemp();
         t.targetSteamTemp = controller->getTargetSteamTemp();
