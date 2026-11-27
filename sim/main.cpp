@@ -11,6 +11,7 @@
 #include <display/core/Controller.h>
 #include <display/plugins/ShotHistoryPlugin.h>
 #include <display/ui/default/DefaultUI.h>
+#include <display/ui/default/JazzTheme.h>
 
 // The generated UI event handlers reference this global (see main.h on device).
 Controller controller;
@@ -22,10 +23,13 @@ int main(int argc, char **argv) {
     const char *screenArg = nullptr;
     int themeArg = -1;
     float scaleArg = -1.0f;
+    bool nightArg = false;
     bool apMode = false; // `--ap`: no Wi-Fi credentials, so setupWifi() falls back to the access point
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--ap") == 0)
             apMode = true;
+        if (strcmp(argv[i], "--night") == 0)
+            nightArg = true;
         if (strcmp(argv[i], "--screen") == 0 && i + 1 < argc)
             screenArg = argv[++i];
         if (strcmp(argv[i], "--theme") == 0 && i + 1 < argc)
@@ -68,6 +72,10 @@ int main(int argc, char **argv) {
     bool screenApplied = (screenArg == nullptr);
     unsigned long screenAppliedAt = start;
     bool shotTaken = false;
+    bool stopShotForSummary = false;
+    bool shotStopped = false;
+    bool simulatePour = false;
+    unsigned long lastPourTick = 0;
 
     while (!drv->shouldQuit()) {
         controller.loop();      // connection lifecycle, comms pump, plugins
@@ -82,6 +90,9 @@ int main(int argc, char **argv) {
                 settings.setThemeMode(themeArg);
                 ui->applyTheme();
             }
+            if (nightArg) {
+                JazzTheme::setNightPreview(true);
+            }
             if (scaleArg >= 0.0f) {
                 g_simScaleTarget = scaleArg;
                 g_simScaleOffset = 0.0f;
@@ -92,10 +103,26 @@ int main(int argc, char **argv) {
             } else if (strcmp(screenArg, "brew") == 0) {
                 controller.setMode(MODE_BREW);
                 ui->changeScreen(SCREEN_ID_BREW_SCREEN);
+            } else if (strcmp(screenArg, "steam") == 0) {
+                controller.setMode(MODE_STEAM);
+                ui->changeScreen(SCREEN_ID_STEAM_SCREEN);
             } else if (strcmp(screenArg, "status") == 0) {
                 controller.setMode(MODE_BREW);
                 controller.activate(true);
                 ui->changeScreen(SCREEN_ID_STATUS_SCREEN);
+            } else if (strcmp(screenArg, "chart") == 0) {
+                settings.setStatusDisplayMode(STATUS_DISPLAY_CHART);
+                controller.setMode(MODE_BREW);
+                controller.activate(true);
+                ui->changeScreen(SCREEN_ID_STATUS_SCREEN);
+                simulatePour = true;
+            } else if (strcmp(screenArg, "summary") == 0) {
+                settings.setStatusDisplayMode(0);
+                controller.setMode(MODE_BREW);
+                controller.activate(true);
+                ui->changeScreen(SCREEN_ID_STATUS_SCREEN);
+                stopShotForSummary = true;
+                simulatePour = true;
             } else if (strcmp(screenArg, "menu") == 0) {
                 ui->changeScreen(SCREEN_ID_MENU_SCREEN_NEW);
             } else if (strcmp(screenArg, "water") == 0) {
@@ -104,6 +131,16 @@ int main(int argc, char **argv) {
             } else if (strcmp(screenArg, "profile") == 0) {
                 ui->onProfileSwitch();
             }
+        }
+
+        if (simulatePour && screenApplied && controller.getProcess() != nullptr &&
+            millis() - screenAppliedAt >= 200 && millis() - lastPourTick >= 100) {
+            lastPourTick = millis();
+            g_simScaleTarget += 2.8f;
+        }
+        if (stopShotForSummary && !shotStopped && screenApplied && millis() - screenAppliedAt >= 1600) {
+            controller.deactivate();
+            shotStopped = true;
         }
 
         // Shot history sampling normally runs in its own FreeRTOS task (a no-op in

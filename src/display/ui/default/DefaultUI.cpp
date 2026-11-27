@@ -410,6 +410,69 @@ void DefaultUI::loop() {
     }
 
     ui_tick();
+    {
+        const ::Settings &settings = controller->getSettings();
+        JazzTheme::Telemetry t{};
+        t.currentTemp = controller->getCurrentTemp();
+        t.targetTemp = controller->getTargetTemp();
+        t.targetSteamTemp = controller->getTargetSteamTemp();
+        t.mode = controller->getMode();
+        t.brewSettingsVisible = (brewScreenState == BrewScreenState::Settings);
+        const Profile &selected = profileManager->getSelectedProfile();
+        t.profileIsVolumetric = selected.isVolumetric();
+        t.profileTemp = selected.temperature;
+        t.profileTargetWeight = selected.getTotalVolume();
+        t.profileDurationMs = static_cast<unsigned long>(selected.getTotalDuration() * 1000.0f);
+        t.profileDose = selected.dose;
+        snprintf(t.profileId, sizeof(t.profileId), "%s", selected.id.c_str());
+        t.volumetricAvailable = controller->isVolumetricAvailable();
+        {
+            std::lock_guard<std::recursive_mutex> guard(controller->getProcessLock());
+            Process *activeProc = controller->getProcess();
+            Process *process = activeProc != nullptr ? activeProc : controller->getLastProcess();
+            if (process != nullptr && process->getType() == MODE_BREW) {
+                auto *bp = static_cast<BrewProcess *>(process);
+                t.shotValid = true;
+                t.shotActive = (activeProc != nullptr) && process->isActive();
+                t.shotComplete = (activeProc == nullptr) || process->isComplete();
+                t.shotStartedMs = bp->processStarted;
+                static unsigned long s_manualEndStartedMs = 0;
+                static unsigned long s_manualEndTs = 0;
+                unsigned long endTs = ::millis();
+                if (!t.shotActive) {
+                    if (bp->finished > 0) {
+                        endTs = bp->finished;
+                    } else {
+                        if (s_manualEndStartedMs != bp->processStarted || s_manualEndTs == 0) {
+                            s_manualEndStartedMs = bp->processStarted;
+                            s_manualEndTs = ::millis();
+                        }
+                        endTs = s_manualEndTs;
+                    }
+                }
+                t.shotElapsedMs =
+                    (bp->processStarted > 0 && endTs >= bp->processStarted) ? endTs - bp->processStarted : 0;
+                t.shotYieldG = static_cast<float>(bp->currentVolume);
+                t.shotMaxBar = shotMaxPressure;
+                t.shotAvgFlow = shotFlowSamples > 0 ? shotFlowSum / shotFlowSamples : 0.0f;
+                if (bp->profile.dose > 0.0f)
+                    t.profileDose = bp->profile.dose;
+                if (!bp->profile.id.isEmpty())
+                    snprintf(t.profileId, sizeof(t.profileId), "%s", bp->profile.id.c_str());
+            }
+        }
+        t.chartMode = settings.getStatusDisplayMode() == STATUS_DISPLAY_CHART && pressureAvailable && isChartShot();
+        static unsigned long lastHourCheck = 0;
+        static int cachedHour = -1;
+        if (lastHourCheck == 0 || ::millis() - lastHourCheck >= 10000UL) {
+            lastHourCheck = ::millis();
+            struct tm timeinfo {};
+            if (getLocalTime(&timeinfo, 0))
+                cachedHour = timeinfo.tm_hour;
+        }
+        t.localHour = cachedHour;
+        JazzTheme::updateTelemetry(t);
+    }
     JazzTheme::syncDynamicState();
     // EEZ owns visibility. Pulse only the selected Automagic icon while not ready.
     // Restore every other icon so a state change cannot leave it dimmed.
@@ -985,7 +1048,8 @@ void DefaultUI::updateBrewProcess() {
     }
 
     const Phase phase = bp->currentPhase;
-    const bool active = process->isActive();
+    const bool manualStop = (process != controller->getProcess()) && process->isActive();
+    const bool active = !manualStop && process->isActive();
 
     // Live profile fields from the running process.
     formatDuration(bp->getTotalDuration(), buf, sizeof(buf));
@@ -1045,7 +1109,7 @@ void DefaultUI::updateBrewProcess() {
         brewProcess.elapsed_percentage(target > 0.0f ? clampPercentage(current / target * 100.0f) : 0.0f);
     }
 
-    brewProcess.is_complete(process->isComplete());
+    brewProcess.is_complete(manualStop || process->isComplete());
     brewProcess.shot_max_pressure(shotMaxPressure);
     brewProcess.shot_avg_flow(shotFlowSamples > 0 ? shotFlowSum / shotFlowSamples : 0.0f);
 }
@@ -1076,9 +1140,15 @@ void DefaultUI::setupShotChart() {
 void DefaultUI::applyShotChartTheme() {
     if (shotChart == nullptr)
         return;
-    const int theme = currentThemeMode >= 0 ? currentThemeMode : 0;
+    // Pressure=Mint, Flow=Yellow, Temp=Retro Orange, Weight=Cream/Ink
+    static constexpr uint32_t SHOT_JAZZ_COLORS[3][SHOT_SERIES_COUNT] = {
+        {0x52b788, 0x52b788, 0xf4c430, 0xf4c430, 0xf06529, 0xf4efe6},
+        {0x2d7a59, 0x2d7a59, 0xc98f0e, 0xc98f0e, 0xe0561e, 0x122b22},
+        {0x52b788, 0x52b788, 0xf4c430, 0xf4c430, 0xf06529, 0xf4efe6},
+    };
+    const int theme = (currentThemeMode >= 0 && currentThemeMode <= 2) ? currentThemeMode : 0;
     for (int i = 0; i < SHOT_SERIES_COUNT; i++)
-        lv_chart_set_series_color(shotChart, shotSeries[i], lv_color_hex(theme_colors[theme][SHOT_THEME_COLORS[i]]));
+        lv_chart_set_series_color(shotChart, shotSeries[i], lv_color_hex(SHOT_JAZZ_COLORS[theme][i]));
     lv_chart_refresh(shotChart);
 }
 
